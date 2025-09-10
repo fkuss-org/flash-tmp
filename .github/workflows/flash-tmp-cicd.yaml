@@ -1,0 +1,106 @@
+name: flash-tmp-cicd
+
+permissions:
+  contents: write
+
+on:
+  push:
+    paths:
+      - src/**
+    branches:
+      - main
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Shorten commit id
+        shell: bash
+        run: |
+          echo "COMMIT_ID=${GITHUB_SHA::6}" >> "$GITHUB_ENV"
+      -
+        name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      -
+        name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          push: true
+          tags: ffelipek07/flash-tmp:${{ env.COMMIT_ID }}
+    outputs:
+      commit_id: ${{ env.COMMIT_ID }}
+
+  cd:
+    needs: ci
+    runs-on: self-hosted
+    steps:
+
+      - uses: actions/checkout@v3
+
+      - name: Modify values file
+        shell: bash
+        run: |
+          echo ${{needs.ci.outputs.commit_id}}
+          pip install yq
+          yq -Yi '.image.tag = "${{needs.ci.outputs.commit_id}}"' charts/flash-tmp/values-dev.yaml
+
+      - name: Commit changes
+        uses: EndBug/add-and-commit@v9
+        with:
+          message: 'Updates values.yaml with commit ${{needs.ci.outputs.commit_id}}'
+
+      - name: Install argocd (auto-arch)
+        shell: bash
+        run: |
+          set -e
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            x86_64|amd64)  GOARCH=amd64 ;;
+            aarch64|arm64) GOARCH=arm64 ;;
+            *) echo "Arquitetura não suportada: $ARCH" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o argocd "https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-${GOARCH}"
+          chmod +x argocd
+          mkdir -p "$HOME/bin"
+          mv argocd "$HOME/bin/argocd"
+          echo "$HOME/bin" >> "$GITHUB_PATH"   # disponível no PRÓXIMO step
+          export PATH="$HOME/bin:$PATH"        # disponível NESTE step
+          argocd version --client
+
+      - name: argocd login
+        shell: bash
+        run: |
+          argocd login argocd-server.argocd \
+            --insecure  \
+            --grpc-web \
+            --username admin \
+            --password  ${{ secrets.ARGOCD_PASSWORD }}
+
+      - name: Ensure argocd repo and app
+        shell: bash
+        run: |
+
+          # Connects the argocd repo
+          repo="https://github.com/fkuss-org/flash-tmp.git"
+          argocd repo list | grep -q $repo || argocd repo add $repo
+
+          # Creates the argocd app
+          argocd app get flash-tmp || argocd app create flash-tmp \
+            --repo $repo \
+            --path charts/flash-tmp \
+            --dest-namespace dev \
+            --dest-server https://kubernetes.default.svc \
+            --values values-dev.yaml \
+            --revision main \
+            --sync-policy manual \
+            --sync-option CreateNamespace=true
+
+      - name: Argocd app sync
+        shell: bash
+        run: |
+          argocd app sync flash-tmp
+          argocd app wait flash-tmp --timeout 180

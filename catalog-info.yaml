@@ -1,0 +1,12 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: flash-tmp
+  description: Python app that displays time - named flash-tmp
+  annotations:
+    github.com/project-slug: fkuss-org/flash-tmp
+    backstage.io/techdocs-ref: dir:.
+spec:
+  type: service
+  owner: development
+  lifecycle: experimental
